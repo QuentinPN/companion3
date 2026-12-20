@@ -43,10 +43,29 @@ export interface RoutingConfig {
   pools: Record<PoolId, PoolEntry[]>;
 }
 
+export interface T3ServerEntry {
+  id: string;
+  label: string;
+  serverUrl: string;
+  t3Token: string;
+  enabled: boolean;
+}
+
+export interface RedactedT3ServerEntry {
+  id: string;
+  label: string;
+  serverUrl: string;
+  hasT3Token: boolean;
+  enabled: boolean;
+}
+
 export interface CompanionConfig {
   serverUrl: string;
   t3Token: string;
+  httpHost: string;
   httpPort: number;
+  apiToken: string;
+  servers: T3ServerEntry[];
   ntfy: NtfyConfig;
   memory: MemoryConfig;
   dream: DreamConfig;
@@ -56,11 +75,24 @@ export interface CompanionConfig {
 export interface RedactedCompanionConfig {
   serverUrl: string;
   hasT3Token: boolean;
+  httpHost: string;
   httpPort: number;
+  hasApiToken: boolean;
+  servers: RedactedT3ServerEntry[];
   ntfy: Omit<NtfyConfig, "token"> & { hasToken: boolean };
   memory: MemoryConfig;
   dream: DreamConfig;
   routing: RoutingConfig;
+}
+
+export function isLoopbackHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase();
+  return (
+    normalized === "127.0.0.1" ||
+    normalized === "localhost" ||
+    normalized === "::1" ||
+    normalized === "[::1]"
+  );
 }
 
 export function resolveConfigPath(): string {
@@ -79,7 +111,7 @@ export function resolveDbPath(): string {
 export function resolveT3StatePath(): string {
   return (
     process.env.COMPANION3_SERVER_STATE ??
-    path.join(os.homedir(), ".t3", "userdata", "server-runtime-state.json")
+    path.join(os.homedir(), ".t3", "userdata", "server-runtime.json")
   );
 }
 
@@ -87,7 +119,18 @@ export function defaultConfig(): CompanionConfig {
   return {
     serverUrl: "",
     t3Token: "",
+    httpHost: "127.0.0.1",
     httpPort: 47831,
+    apiToken: "",
+    servers: [
+      {
+        id: "local",
+        label: "Local",
+        serverUrl: "",
+        t3Token: "",
+        enabled: true,
+      },
+    ],
     ntfy: {
       enabled: false,
       serverUrl: "https://ntfy.sh",
@@ -198,25 +241,81 @@ function mergeAllowPayPerToken(
   return out;
 }
 
+function normalizeServers(
+  baseServers: T3ServerEntry[],
+  patch: Record<string, unknown>,
+): T3ServerEntry[] {
+  const existingById = new Map(baseServers.map((entry) => [entry.id, entry]));
+
+  if (Array.isArray(patch.servers)) {
+    const out: T3ServerEntry[] = [];
+    const seen = new Set<string>();
+    for (const raw of patch.servers) {
+      if (!isPlainObject(raw)) continue;
+      const rawId = typeof raw.id === "string" ? raw.id.trim() : "";
+      const rawLabel = typeof raw.label === "string" ? raw.label.trim() : "";
+      const id =
+        rawId ||
+        rawLabel
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, "-")
+          .replace(/^-+|-+$/g, "");
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+
+      const previous = existingById.get(id);
+      const serverUrl =
+        typeof raw.serverUrl === "string" ? raw.serverUrl.trim() : (previous?.serverUrl ?? "");
+      const t3Token =
+        typeof raw.t3Token === "string" ? raw.t3Token.trim() : (previous?.t3Token ?? "");
+      const enabled = typeof raw.enabled === "boolean" ? raw.enabled : (previous?.enabled ?? true);
+      const label = rawLabel || previous?.label || id;
+
+      out.push({ id, label, serverUrl, t3Token, enabled });
+    }
+    return out;
+  }
+
+  const servers = baseServers.map((entry) => ({ ...entry }));
+  if (typeof patch.serverUrl === "string" || typeof patch.t3Token === "string") {
+    if (servers.length === 0) {
+      servers.push({
+        id: "local",
+        label: "Local",
+        serverUrl: "",
+        t3Token: "",
+        enabled: true,
+      });
+    }
+    const primary = servers[0]!;
+    if (typeof patch.serverUrl === "string") primary.serverUrl = patch.serverUrl.trim();
+    if (typeof patch.t3Token === "string") primary.t3Token = patch.t3Token.trim();
+  }
+  return servers;
+}
+
 export function mergeConfig(base: CompanionConfig, patch: unknown): CompanionConfig {
   if (!isPlainObject(patch)) return base;
   const ntfyRaw = isPlainObject(patch.ntfy) ? patch.ntfy : {};
   const memoryRaw = isPlainObject(patch.memory) ? patch.memory : {};
   const dreamRaw = isPlainObject(patch.dream) ? patch.dream : {};
   const routingRaw = isPlainObject(patch.routing) ? patch.routing : {};
+  const servers = normalizeServers(base.servers, patch);
+  const primary = servers[0];
 
   return {
-    serverUrl: typeof patch.serverUrl === "string" ? patch.serverUrl.trim() : base.serverUrl,
-    t3Token:
-      typeof patch.t3Token === "string" && patch.t3Token !== ""
-        ? patch.t3Token.trim()
-        : patch.t3Token === ""
-          ? ""
-          : base.t3Token,
+    serverUrl: primary?.serverUrl ?? "",
+    t3Token: primary?.t3Token ?? "",
+    httpHost:
+      typeof patch.httpHost === "string" && patch.httpHost.trim().length > 0
+        ? patch.httpHost.trim()
+        : base.httpHost,
     httpPort:
       typeof patch.httpPort === "number" && Number.isInteger(patch.httpPort) && patch.httpPort > 0 && patch.httpPort < 65536
         ? patch.httpPort
         : base.httpPort,
+    apiToken: typeof patch.apiToken === "string" ? patch.apiToken.trim() : base.apiToken,
+    servers,
     ntfy: {
       enabled: typeof ntfyRaw.enabled === "boolean" ? ntfyRaw.enabled : base.ntfy.enabled,
       serverUrl: typeof ntfyRaw.serverUrl === "string" ? ntfyRaw.serverUrl.trim() : base.ntfy.serverUrl,
@@ -308,10 +407,20 @@ export function saveConfig(config: CompanionConfig, configPath: string = resolve
 }
 
 export function redactConfig(config: CompanionConfig): RedactedCompanionConfig {
+  const primary = config.servers[0];
   return {
-    serverUrl: config.serverUrl,
-    hasT3Token: config.t3Token.length > 0,
+    serverUrl: primary?.serverUrl ?? config.serverUrl,
+    hasT3Token: (primary?.t3Token ?? config.t3Token).length > 0,
+    httpHost: config.httpHost,
     httpPort: config.httpPort,
+    hasApiToken: config.apiToken.length > 0,
+    servers: config.servers.map((entry) => ({
+      id: entry.id,
+      label: entry.label,
+      serverUrl: entry.serverUrl,
+      hasT3Token: entry.t3Token.length > 0,
+      enabled: entry.enabled,
+    })),
     ntfy: {
       enabled: config.ntfy.enabled,
       serverUrl: config.ntfy.serverUrl,

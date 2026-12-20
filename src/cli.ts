@@ -1,8 +1,10 @@
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
 import {
   defaultConfig,
+  isLoopbackHost,
   loadConfig,
   resolveConfigPath,
   resolveDbPath,
@@ -16,41 +18,48 @@ import { DreamService } from "./modules/dream.ts";
 import { MemoryCaptureWorker, MemoryService } from "./modules/memory.ts";
 import { NtfyModule } from "./modules/ntfy.ts";
 import { RoutingService } from "./modules/routing.ts";
-import { T3Client } from "./t3Client.ts";
+import { T3Pool } from "./t3Pool.ts";
 
 function runDaemon(): void {
   const configPath = resolveConfigPath();
   let config = loadConfig(configPath);
+  const host = process.env.COMPANION3_HOST?.trim() || config.httpHost || "127.0.0.1";
+  if (!isLoopbackHost(host) && !config.apiToken.trim()) {
+    process.stderr.write(
+      `Refusing to bind non-loopback host "${host}" without apiToken in ${configPath}. Run: node src/cli.ts init\n`,
+    );
+    process.exit(1);
+  }
+
   const db = openCompanionDb(resolveDbPath());
   const memory = new MemoryService(db);
 
-  const t3Client = new T3Client({
-    getServerUrl: () => config.serverUrl,
-    getToken: () => config.t3Token,
+  const t3Pool = new T3Pool({
+    servers: config.servers,
     statePath: resolveT3StatePath(),
   });
 
   const ntfy = new NtfyModule({
     getConfig: () => config.ntfy,
-    getEnvironmentId: () => t3Client.getStatus().environmentId,
+    getEnvironmentId: () => t3Pool.getStatus().environmentId,
   });
 
   const capture = new MemoryCaptureWorker({
     db,
     memory,
     getConfig: () => config.memory,
-    getProjection: (threadId) => t3Client.getThreadProjection(threadId),
+    getProjection: (threadId) => t3Pool.getThreadProjection(threadId),
   });
 
   const dream = new DreamService({
     db,
     memory,
     getConfig: () => config.dream,
-    listThreads: () => Array.from(t3Client.threads.values()),
-    getProjection: (threadId) => t3Client.getThreadProjection(threadId),
+    listThreads: () => t3Pool.listThreads(),
+    getProjection: (threadId) => t3Pool.getThreadProjection(threadId),
     launchEditBranch: async ({ projectId, targetFile, title, body, rationale }) => {
       if (!projectId) return null;
-      const response = (await t3Client.launchThread({
+      const response = (await t3Pool.launchThread({
         projectId,
         prompt: `Apply this proposed update to ${targetFile}:\n\n# ${title}\n${body}\n\nRationale: ${rationale}`,
         worktree: true,
@@ -63,10 +72,10 @@ function runDaemon(): void {
   const routing = new RoutingService({
     db,
     getConfig: () => config.routing,
-    getProviders: () => t3Client.getCachedConfig()?.providers ?? [],
-    getProjection: (threadId) => t3Client.getThreadProjection(threadId),
+    getProviders: () => t3Pool.getProviders(),
+    getProjection: (threadId) => t3Pool.getThreadProjection(threadId),
     dispatchCommand: async (command) => {
-      const response = await t3Client.dispatchCommand(command);
+      const response = await t3Pool.dispatchCommand(command);
       if (typeof command === "object" && command !== null && "threadId" in command) {
         const tid = (command as { threadId?: unknown }).threadId;
         if (typeof tid === "string") memory.recordDaemonThread(tid);
@@ -74,18 +83,24 @@ function runDaemon(): void {
       return response;
     },
     launchThread: async (input) => {
-      const response = (await t3Client.launchThread(input)) as { threadId?: string } | null;
+      const response = (await t3Pool.launchThread(input)) as { threadId?: string } | null;
       if (response?.threadId) memory.recordDaemonThread(response.threadId);
       return response;
     },
   });
 
-  t3Client.onServerVersion((version) => {
-    void ntfy.notifyServerVersion(version, db);
+  t3Pool.onServerVersion(({ serverId, serverLabel, version }) => {
+    void ntfy.notifyServerVersion(version, db, { id: serverId, label: serverLabel });
   });
 
-  t3Client.onThreadUpdate(({ previous, next, project }) => {
-    ntfy.handleThreadUpdate(next, project);
+  t3Pool.onThreadUpdate(({ previous, next, project, serverId, serverLabel, environmentId }) => {
+    const multiServer = config.servers.filter((server) => server.enabled).length > 1;
+    ntfy.handleThreadUpdate(next, project, {
+      serverId,
+      serverLabel,
+      environmentId,
+      multiServer,
+    });
     const newlyCompleted =
       next.latestRunId != null &&
       next.latestRunCompletedAt != null &&
@@ -112,25 +127,28 @@ function runDaemon(): void {
     setConfig: (next) => {
       config = next;
     },
+    onConfigUpdated: (next) => {
+      t3Pool.syncServers(next.servers);
+    },
     configPath,
-    t3Client,
+    t3Pool,
     ntfy,
     memory,
     dream,
     routing,
   });
 
-  server.listen(config.httpPort, "127.0.0.1", () => {
-    process.stdout.write(`Companion3 (C3) listening on http://127.0.0.1:${config.httpPort}\n`);
+  server.listen(config.httpPort, host, () => {
+    process.stdout.write(`Companion3 (C3) listening on http://${host}:${config.httpPort}\n`);
   });
 
-  t3Client.start();
+  t3Pool.start();
   dream.startScheduler();
 
   const shutdown = () => {
     dream.stopScheduler();
     ntfy.dispose();
-    t3Client.stop();
+    t3Pool.stop();
     server.close(() => {
       db.close();
       process.exit(0);
@@ -144,10 +162,19 @@ function runDaemon(): void {
 function runInit(): void {
   const configPath = resolveConfigPath();
   if (!fs.existsSync(configPath)) {
-    saveConfig(defaultConfig(), configPath);
-    process.stdout.write(`Created config: ${configPath} (mode 0600)\n\n`);
+    const created = defaultConfig();
+    created.apiToken = crypto.randomBytes(32).toString("hex");
+    saveConfig(created, configPath);
+    process.stdout.write(`Created config: ${configPath} (mode 0600, apiToken generated)\n\n`);
   } else {
-    process.stdout.write(`Config already exists: ${configPath}\n\n`);
+    const existing = loadConfig(configPath);
+    if (!existing.apiToken.trim()) {
+      existing.apiToken = crypto.randomBytes(32).toString("hex");
+      saveConfig(existing, configPath);
+      process.stdout.write(`Updated existing config with generated apiToken: ${configPath}\n\n`);
+    } else {
+      process.stdout.write(`Config already exists: ${configPath}\n\n`);
+    }
   }
 
   const cliPath = path.resolve(import.meta.dirname, "cli.ts");
@@ -155,8 +182,8 @@ function runInit(): void {
 
   process.stdout.write(`Companion3 (C3) — unofficial standalone companion tool for T3 Code (not affiliated with T3 Tools, Inc.).
 
-1. Issue a T3 Code session token and paste it into ${configPath} ("t3Token"):
-   t3 auth session issue --scope orchestration:read,orchestration:operate --label companion3 --ttl 90d --token-only
+1. Issue a T3 Code session token and paste it into ${configPath} (servers[0].t3Token):
+   t3 auth session issue --scope orchestration:read --scope orchestration:operate --label companion3 --ttl 365d --token-only
 
 2. Disable official telemetry via /etc/t3code/policy.json:
    { "schemaVersion": 1, "organization": "Personal", "limits": { "telemetry": false } }
@@ -164,7 +191,7 @@ function runInit(): void {
 3. Optional systemd --user unit (~/.config/systemd/user/companion3.service):
    [Unit]
    Description=Companion3 (C3) Daemon
-   After=network.target
+   After=network-online.target
 
    [Service]
    ExecStart=${process.execPath} ${cliPath} daemon
@@ -176,11 +203,14 @@ function runInit(): void {
 
    Then run: systemctl --user enable --now companion3.service
 
-4. Register the stdio MCP server in T3 Code:
+4. Optional Tailscale HTTPS proxy (tailnet-only):
+   tailscale serve --bg --https=10443 http://127.0.0.1:47831
+
+5. Register the stdio MCP server in T3 Code:
    Command: ${process.execPath}
    Args:    ${cliPath} mcp
 
-5. Optional Claude Code UserPromptSubmit hook (~/.claude/settings.json):
+6. Optional Claude Code UserPromptSubmit hook (~/.claude/settings.json):
    { "type": "command", "command": "${process.execPath} ${hookPath}" }
 `);
 }

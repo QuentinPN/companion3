@@ -185,21 +185,31 @@ export class NtfyModule {
     }
   }
 
-  handleThreadUpdate(thread: T3ThreadShell, project: T3ProjectShell | undefined): void {
+  handleThreadUpdate(
+    thread: T3ThreadShell,
+    project: T3ProjectShell | undefined,
+    context?: {
+      serverId?: string;
+      serverLabel?: string;
+      environmentId?: string | null;
+      multiServer?: boolean;
+    },
+  ): void {
+    const stateKey = context?.serverId ? `${context.serverId}:${thread.id}` : thread.id;
     const nowMs = this.now();
     const phase = deriveThreadPhase(thread, nowMs);
     if (phase === null) {
-      this.cancelPending(thread.id);
-      this.lastPhase.delete(thread.id);
+      this.cancelPending(stateKey);
+      this.lastPhase.delete(stateKey);
       return;
     }
 
     if (phase !== "completed") {
-      this.cancelPending(thread.id);
+      this.cancelPending(stateKey);
     }
 
-    const previousPhase = this.lastPhase.get(thread.id);
-    this.lastPhase.set(thread.id, phase);
+    const previousPhase = this.lastPhase.get(stateKey);
+    this.lastPhase.set(stateKey, phase);
 
     const updatedAtRaw =
       phase === "completed"
@@ -214,9 +224,13 @@ export class NtfyModule {
     const config = this.getConfig();
     if (!config.enabled || !config.serverUrl.trim() || !config.topic.trim()) return;
 
-    const projectTitle = project?.title ?? thread.projectId;
+    const baseProjectTitle = project?.title ?? thread.projectId;
+    const projectTitle =
+      context?.multiServer && context.serverLabel
+        ? `${baseProjectTitle} (${context.serverLabel})`
+        : baseProjectTitle;
     const message = buildNtfyMessage({
-      environmentId: this.getEnvironmentId(),
+      environmentId: context?.environmentId ?? this.getEnvironmentId(),
       thread,
       projectTitle,
       phase,
@@ -224,12 +238,12 @@ export class NtfyModule {
     });
 
     if (phase === "completed" && this.holdMs > 0) {
-      this.cancelPending(thread.id);
+      this.cancelPending(stateKey);
       const timer = setTimeout(() => {
-        this.pendingCompletions.delete(thread.id);
+        this.pendingCompletions.delete(stateKey);
         void publishNtfy(this.getConfig(), message, this.fetchFn);
       }, this.holdMs);
-      this.pendingCompletions.set(thread.id, timer);
+      this.pendingCompletions.set(stateKey, timer);
       return;
     }
 
@@ -253,29 +267,34 @@ export class NtfyModule {
   async notifyServerVersion(
     version: string | null | undefined,
     db: DatabaseSync,
+    server?: { id: string; label?: string },
   ): Promise<boolean> {
     const normalized = version?.trim().replace(/^v/i, "") ?? "";
     if (!normalized) return false;
+    const key = server ? `last_server_version:${server.id}` : "last_server_version";
     const row = db
-      .prepare("SELECT value FROM companion_state WHERE key = 'last_server_version'")
-      .get() as unknown as { value: string } | undefined;
+      .prepare("SELECT value FROM companion_state WHERE key = ?")
+      .get(key) as unknown as { value: string } | undefined;
     const nowIso = new Date(this.now()).toISOString();
     if (!row) {
       db.prepare(
-        "INSERT INTO companion_state (key, value, updated_at) VALUES ('last_server_version', ?, ?)",
-      ).run(normalized, nowIso);
+        "INSERT INTO companion_state (key, value, updated_at) VALUES (?, ?, ?)",
+      ).run(key, normalized, nowIso);
       return false;
     }
     if (row.value === normalized) return false;
     db.prepare(
-      "UPDATE companion_state SET value = ?, updated_at = ? WHERE key = 'last_server_version'",
-    ).run(normalized, nowIso);
+      "UPDATE companion_state SET value = ?, updated_at = ? WHERE key = ?",
+    ).run(normalized, nowIso, key);
     const config = this.getConfig();
     if (!config.enabled || !config.serverUrl.trim() || !config.topic.trim()) return false;
+    const title = server?.label
+      ? `T3 Code (${server.label}) updated to v${normalized}`
+      : `T3 Code updated to v${normalized}`;
     const result = await publishNtfy(
       config,
       {
-        title: `T3 Code updated to v${normalized}`,
+        title,
         message: "Rebase & rebuild your Custom Frontend (apps/web) and verify Companion3 compatibility.",
         priority: PRIORITY_DEFAULT,
         tags: ["package"],

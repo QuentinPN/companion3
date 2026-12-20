@@ -156,9 +156,74 @@ describe("ntfy module", () => {
       assert.deepEqual(sent[0]!.tags, ["package"]);
       assert.equal(await module.notifyServerVersion("0.1.18", db), false);
       assert.equal(sent.length, 1);
+
+      assert.equal(
+        await module.notifyServerVersion("0.1.17", db, { id: "pi", label: "raspberrypi" }),
+        false,
+      );
+      assert.equal(sent.length, 1);
+      assert.equal(
+        await module.notifyServerVersion("0.1.18", db, { id: "pi", label: "raspberrypi" }),
+        true,
+      );
+      assert.equal(sent.length, 2);
+      assert.match(sent[1]!.title, /raspberrypi/);
+      assert.match(sent[1]!.title, /0\.1\.18/);
       module.dispose();
     } finally {
       db.close();
     }
+  });
+
+  it("isolates thread phase tracking across servers and appends server label in multi-server mode", async () => {
+    const sent: Array<{ title: string; message: string; click?: string }> = [];
+    const now = Date.parse("2026-12-20T12:00:00.000Z");
+    const module = new NtfyModule({
+      getConfig: () => ({
+        enabled: true,
+        serverUrl: "https://ntfy.example.com",
+        topic: "c3",
+        token: "",
+        deepLinkScheme: "t3code",
+      }),
+      getEnvironmentId: () => "env-default",
+      now: () => now,
+      observedSinceMs: now - 10_000,
+      holdMs: 0,
+      fetchFn: (async (_url, init) => {
+        sent.push(JSON.parse(String(init?.body)) as { title: string; message: string; click?: string });
+        return new Response("{}", { status: 200 });
+      }) as typeof fetch,
+    });
+
+    const project = { id: "proj-1", title: "App", workspaceRoot: "/tmp" };
+    module.handleThreadUpdate(
+      makeThread({ id: "same-id", status: "running", activeRunId: "r1" }),
+      project,
+      { serverId: "home", serverLabel: "homeserver", environmentId: "env-home", multiServer: true },
+    );
+    module.handleThreadUpdate(
+      makeThread({ id: "same-id", status: "running", activeRunId: "r2" }),
+      project,
+      { serverId: "pi", serverLabel: "raspberrypi", environmentId: "env-pi", multiServer: true },
+    );
+    module.handleThreadUpdate(
+      makeThread({ id: "same-id", status: "idle", activeRunId: null, latestRunCompletedAt: "2026-12-20T12:00:00.000Z" }),
+      project,
+      { serverId: "home", serverLabel: "homeserver", environmentId: "env-home", multiServer: true },
+    );
+    module.handleThreadUpdate(
+      makeThread({ id: "same-id", status: "idle", activeRunId: null, latestRunCompletedAt: "2026-12-20T12:00:00.000Z" }),
+      project,
+      { serverId: "pi", serverLabel: "raspberrypi", environmentId: "env-pi", multiServer: true },
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(sent.length, 2);
+    assert.match(sent[0]!.message, /App \(homeserver\)/);
+    assert.equal(sent[0]!.click, "t3code://threads/env-home/same-id");
+    assert.match(sent[1]!.message, /App \(raspberrypi\)/);
+    assert.equal(sent[1]!.click, "t3code://threads/env-pi/same-id");
+    module.dispose();
   });
 });

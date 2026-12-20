@@ -1,6 +1,7 @@
 import * as assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { resolveT3StatePath } from "../src/config.ts";
 import {
   applyShellStreamItem,
   encodeRpcAck,
@@ -51,5 +52,15 @@ describe("t3Client protocol helpers", () => {
       threadId: "t1",
     });
     assert.equal(threads.size, 0);
+  });
+
+  it("defaults runtime state discovery to server-runtime.json", () => {
+    const previous = process.env.COMPANION3_SERVER_STATE;
+    delete process.env.COMPANION3_SERVER_STATE;
+    try {
+      assert.equal(resolveT3StatePath().endsWith("server-runtime.json"), true);
+    } finally {
+      if (previous !== undefined) process.env.COMPANION3_SERVER_STATE = previous;
+    }
   });
 });

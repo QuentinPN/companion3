@@ -271,7 +271,7 @@ export class T3Client {
     this.lastOrigin = origin;
 
     if (!origin) {
-      this.lastError = "T3 Code server origin not found (server-runtime-state.json missing)";
+      this.lastError = "T3 Code server origin not found (server-runtime.json missing)";
       this.scheduleReconnect();
       return;
     }

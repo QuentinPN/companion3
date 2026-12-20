@@ -126,10 +126,24 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   },
 ];
 
-async function daemonFetch(baseUrl: string, pathname: string, init?: RequestInit): Promise<unknown> {
+async function daemonFetch(
+  baseUrl: string,
+  pathname: string,
+  apiToken: string,
+  init?: RequestInit,
+): Promise<unknown> {
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+    ...(apiToken ? { authorization: `Bearer ${apiToken}` } : {}),
+  };
+  if (init?.headers) {
+    for (const [key, value] of new Headers(init.headers).entries()) {
+      headers[key] = value;
+    }
+  }
   const response = await fetch(`${baseUrl}${pathname}`, {
     ...init,
-    headers: { "content-type": "application/json", ...(init?.headers ?? {}) },
+    headers,
     signal: AbortSignal.timeout(15_000),
   });
   const body = (await response.json()) as unknown;
@@ -148,11 +162,13 @@ export async function handleToolCall(
   args: Record<string, unknown>,
   options: {
     baseUrl: string;
+    apiToken?: string | undefined;
     threadId?: string | undefined;
     dbPath: string;
     maxBriefBytes: number;
   },
 ): Promise<{ content: Array<{ type: "text"; text: string }>; isError?: boolean }> {
+  const apiToken = options.apiToken?.trim() ?? "";
   const textResult = (value: unknown, isError: boolean = false) => ({
     content: [{ type: "text" as const, text: typeof value === "string" ? value : JSON.stringify(value, null, 2) }],
     ...(isError ? { isError: true } : {}),
@@ -166,7 +182,7 @@ export async function handleToolCall(
         if (typeof args.projectId === "string") params.set("projectId", args.projectId);
         if (typeof args.query === "string") params.set("query", args.query);
         try {
-          const data = (await daemonFetch(options.baseUrl, `/api/memories/brief?${params}`)) as {
+          const data = (await daemonFetch(options.baseUrl, `/api/memories/brief?${params}`, apiToken)) as {
             brief?: string;
           };
           return textResult(data.brief || "(no saved memories)");
@@ -191,7 +207,7 @@ export async function handleToolCall(
         if (typeof args.scope === "string") params.set("scope", args.scope);
         if (typeof args.projectId === "string") params.set("projectId", args.projectId);
         try {
-          return textResult(await daemonFetch(options.baseUrl, `/api/memories?${params}`));
+          return textResult(await daemonFetch(options.baseUrl, `/api/memories?${params}`, apiToken));
         } catch {
           const db = openCompanionDb(options.dbPath);
           try {
@@ -208,7 +224,7 @@ export async function handleToolCall(
         }
       }
       case "c3_memory_save": {
-        const data = await daemonFetch(options.baseUrl, "/api/memories", {
+        const data = await daemonFetch(options.baseUrl, "/api/memories", apiToken, {
           method: "POST",
           body: JSON.stringify({
             scope: args.scope,
@@ -223,14 +239,14 @@ export async function handleToolCall(
       case "c3_memory_forget": {
         const id = typeof args.id === "string" ? args.id : "";
         return textResult(
-          await daemonFetch(options.baseUrl, `/api/memories/${encodeURIComponent(id)}`, {
+          await daemonFetch(options.baseUrl, `/api/memories/${encodeURIComponent(id)}`, apiToken, {
             method: "DELETE",
           }),
         );
       }
       case "c3_dream_start": {
         return textResult(
-          await daemonFetch(options.baseUrl, "/api/dreams/start", {
+          await daemonFetch(options.baseUrl, "/api/dreams/start", apiToken, {
             method: "POST",
             body: JSON.stringify({
               scope: args.scope ?? "main",
@@ -241,7 +257,7 @@ export async function handleToolCall(
       }
       case "c3_route_pick": {
         return textResult(
-          await daemonFetch(options.baseUrl, "/api/routing/preview", {
+          await daemonFetch(options.baseUrl, "/api/routing/preview", apiToken, {
             method: "POST",
             body: JSON.stringify({
               pool: (args.pool ?? "build") as PoolId,
@@ -252,7 +268,7 @@ export async function handleToolCall(
       }
       case "c3_delegate_routed": {
         return textResult(
-          await daemonFetch(options.baseUrl, "/api/routing/dispatch", {
+          await daemonFetch(options.baseUrl, "/api/routing/dispatch", apiToken, {
             method: "POST",
             body: JSON.stringify({
               parentThreadId: options.threadId,
@@ -265,7 +281,9 @@ export async function handleToolCall(
         );
       }
       case "c3_ntfy_send": {
-        return textResult(await daemonFetch(options.baseUrl, "/api/ntfy/test", { method: "POST" }));
+        return textResult(
+          await daemonFetch(options.baseUrl, "/api/ntfy/test", apiToken, { method: "POST" }),
+        );
       }
       default:
         return textResult(`Unknown tool: ${name}`, true);
@@ -279,6 +297,7 @@ export async function handleMcpRequest(
   req: JsonRpcRequest,
   options: {
     baseUrl: string;
+    apiToken?: string | undefined;
     threadId?: string | undefined;
     dbPath: string;
     maxBriefBytes: number;
@@ -325,6 +344,7 @@ export async function handleMcpRequest(
 export function startMcpStdioServer(): void {
   const config = loadConfig();
   const baseUrl = process.env.COMPANION3_URL ?? `http://127.0.0.1:${config.httpPort}`;
+  const apiToken = process.env.COMPANION3_API_TOKEN?.trim() || config.apiToken || undefined;
   const threadId = process.env.T3CODE_THREAD_ID?.trim() || undefined;
   const dbPath = resolveDbPath();
   const maxBriefBytes = config.memory.maxBriefBytes;
@@ -339,8 +359,10 @@ export function startMcpStdioServer(): void {
     } catch {
       return;
     }
-    void handleMcpRequest(parsed, { baseUrl, threadId, dbPath, maxBriefBytes }).then((response) => {
-      if (response) process.stdout.write(`${JSON.stringify(response)}\n`);
-    });
+    void handleMcpRequest(parsed, { baseUrl, apiToken, threadId, dbPath, maxBriefBytes }).then(
+      (response) => {
+        if (response) process.stdout.write(`${JSON.stringify(response)}\n`);
+      },
+    );
   });
 }

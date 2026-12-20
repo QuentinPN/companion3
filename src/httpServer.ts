@@ -1,3 +1,4 @@
+import * as crypto from "node:crypto";
 import * as http from "node:http";
 
 import {
@@ -11,7 +12,7 @@ import type { DreamService } from "./modules/dream.ts";
 import type { MemoryScope, MemoryService, MemoryStatus } from "./modules/memory.ts";
 import type { NtfyModule } from "./modules/ntfy.ts";
 import type { RoutingService } from "./modules/routing.ts";
-import type { T3Client } from "./t3Client.ts";
+import type { T3Pool } from "./t3Pool.ts";
 
 const ALLOWED_EXACT_ORIGINS = new Set(["t3code://app", "t3code-dev://app"]);
 
@@ -19,6 +20,17 @@ export function isAllowedOrigin(origin: string | undefined): boolean {
   if (!origin) return true;
   if (ALLOWED_EXACT_ORIGINS.has(origin)) return true;
   return /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(origin);
+}
+
+export function isAuthorizedRequest(authHeader: string | undefined, apiToken: string): boolean {
+  const expected = apiToken.trim();
+  if (!expected) return true;
+  if (!authHeader || !authHeader.startsWith("Bearer ")) return false;
+  const provided = authHeader.slice("Bearer ".length).trim();
+  if (!provided) return false;
+  const expectedDigest = crypto.createHash("sha256").update(expected, "utf8").digest();
+  const providedDigest = crypto.createHash("sha256").update(provided, "utf8").digest();
+  return crypto.timingSafeEqual(expectedDigest, providedDigest);
 }
 
 function sendJson(
@@ -34,7 +46,7 @@ function sendJson(
   if (origin && isAllowedOrigin(origin)) {
     headers["access-control-allow-origin"] = origin;
     headers["access-control-allow-methods"] = "GET,POST,PATCH,DELETE,OPTIONS";
-    headers["access-control-allow-headers"] = "content-type";
+    headers["access-control-allow-headers"] = "content-type, authorization";
     headers.vary = "Origin";
   }
   res.writeHead(status, headers);
@@ -58,8 +70,9 @@ async function readJsonBody(req: http.IncomingMessage): Promise<unknown> {
 export interface CompanionHttpDeps {
   getConfig: () => CompanionConfig;
   setConfig: (next: CompanionConfig) => void;
+  onConfigUpdated?: (next: CompanionConfig) => void;
   configPath: string;
-  t3Client: T3Client;
+  t3Pool: T3Pool;
   ntfy: NtfyModule;
   memory: MemoryService;
   dream: DreamService;
@@ -80,15 +93,31 @@ export function createCompanionHttpServer(deps: CompanionHttpDeps): http.Server 
 
     const url = new URL(req.url ?? "/", `http://127.0.0.1:${deps.getConfig().httpPort}`);
     const pathname = url.pathname;
+    const apiToken = deps.getConfig().apiToken;
+    const authorized = isAuthorizedRequest(req.headers.authorization, apiToken);
 
     try {
       if (req.method === "GET" && pathname === "/health") {
-        sendJson(res, 200, { ok: true, version: "0.1.0", t3: deps.t3Client.getStatus() }, origin);
+        if (apiToken && !authorized) {
+          sendJson(res, 200, { ok: true, version: "0.2.0", authRequired: true }, origin);
+          return;
+        }
+        sendJson(
+          res,
+          200,
+          { ok: true, version: "0.2.0", authRequired: Boolean(apiToken), t3: deps.t3Pool.getStatus() },
+          origin,
+        );
+        return;
+      }
+
+      if (pathname.startsWith("/api/") && !authorized) {
+        sendJson(res, 401, { error: "Unauthorized" }, origin);
         return;
       }
 
       if (req.method === "GET" && pathname === "/api/config") {
-        sendJson(res, 200, { config: redactConfig(deps.getConfig()), t3: deps.t3Client.getStatus() }, origin);
+        sendJson(res, 200, { config: redactConfig(deps.getConfig()), t3: deps.t3Pool.getStatus() }, origin);
         return;
       }
 
@@ -97,7 +126,8 @@ export function createCompanionHttpServer(deps: CompanionHttpDeps): http.Server 
         const next = mergeConfig(deps.getConfig(), patch);
         deps.setConfig(next);
         saveConfig(next, deps.configPath);
-        sendJson(res, 200, { config: redactConfig(next) }, origin);
+        deps.onConfigUpdated?.(next);
+        sendJson(res, 200, { config: redactConfig(next), t3: deps.t3Pool.getStatus() }, origin);
         return;
       }
 
@@ -124,13 +154,13 @@ export function createCompanionHttpServer(deps: CompanionHttpDeps): http.Server 
 
       if (req.method === "GET" && pathname === "/api/memories/brief") {
         const threadId = url.searchParams.get("threadId");
-        const thread = threadId ? deps.t3Client.threads.get(threadId) : undefined;
-        const projectId = url.searchParams.get("projectId") ?? thread?.projectId ?? null;
-        const project = projectId ? deps.t3Client.projects.get(projectId) : undefined;
+        const foundThread = threadId ? deps.t3Pool.findThread(threadId) : undefined;
+        const projectId = url.searchParams.get("projectId") ?? foundThread?.thread.projectId ?? null;
+        const foundProject = projectId ? deps.t3Pool.findProject(projectId) : undefined;
         const query = url.searchParams.get("query") ?? undefined;
         const brief = deps.memory.buildBrief({
           projectId,
-          workspaceRoot: project?.workspaceRoot ?? null,
+          workspaceRoot: foundProject?.project.workspaceRoot ?? null,
           query,
           maxBytes: deps.getConfig().memory.maxBriefBytes,
         });

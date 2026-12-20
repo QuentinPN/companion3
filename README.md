@@ -11,7 +11,9 @@ node src/cli.ts daemon
 
 ## Modules
 
-- **ntfy**: Subscribes to `orchestration.subscribeShell` via official Effect RPC JSON frames (`wsTicket` auth + `Ack` on `Chunk`), holds completions for 5 s, suppresses archived/snoozed/quiet/stopped runs, and publishes `t3code://threads/...` deep links.
+- **Multi-server pool**: Monitors one or more T3 Code servers simultaneously via `servers[]` (auto-discovers local `~/.t3/userdata/server-runtime.json`).
+- **Bearer auth & Tailscale HTTPS**: `init` generates a 32-byte `apiToken` guarding `/api/*`. Non-loopback binds refuse to start without `apiToken`. Serve over Tailscale with `tailscale serve --bg --https=10443 http://127.0.0.1:47831`.
+- **ntfy**: Subscribes to `orchestration.subscribeShell` via official Effect RPC JSON frames (`wsTicket` auth + `Ack` on `Chunk`), holds completions for 5 s, suppresses archived/snoozed/quiet/stopped runs, tags multi-server alerts with server label, and publishes `t3code://threads/...` deep links.
 - **Memory**: SQLite + FTS5 store with revisions, Undo, `path:line` citation staleness checks, bounded brief builder (`6000` bytes), and optional settled-run auto-capture with verbatim user-quote verification.
 - **Dream**: Scheduled (`3` runs, `30` min quiet, `24` h cooldown) or manual consolidation producing `add` / `update` / `archive` / `edit_file` proposals with Accept / Dismiss / Undo.
 - **Routing pools**: Ranks connected providers using live `ServerProvider.usageLimits.windows[].usedPercent`, enforces pay-per-token gates, escalates after 2 failures, and preserves caller `runtimeMode` / `interactionMode`.
