@@ -35,9 +35,24 @@ describe("ntfy module", () => {
       "idle",
     );
     assert.equal(
-      deriveThreadPhase(makeThread({ pendingBackgroundTasks: [{ id: "bg-1" }] }), now),
+      deriveThreadPhase(makeThread({ status: "completed", pendingBackgroundTasks: [{ id: "bg-1", kind: "subagent" }] }), now),
       "running",
     );
+    assert.equal(
+      deriveThreadPhase(makeThread({ status: "completed", pendingBackgroundTasks: [{ taskId: "cmd-1", kind: "command" }] }), now),
+      "completed",
+    );
+    assert.equal(
+      deriveThreadPhase(makeThread({ status: "completed", pendingBackgroundTasks: [{ taskId: "cmd-1", kind: "command", awaited: true }] }), now),
+      "running",
+    );
+    assert.equal(deriveThreadPhase(makeThread({ status: "failed" }), now), "failed");
+    assert.equal(deriveThreadPhase(makeThread({ status: "completed", activityRunStatus: "running" }), now), "running");
+    assert.equal(deriveThreadPhase(makeThread({ status: "completed", lineage: { relationshipToParent: "subagent" } }), now), null);
+    assert.equal(deriveThreadPhase(makeThread({ status: "completed", settledOverride: "settled" }), now), null);
+    assert.equal(deriveThreadPhase(makeThread({ status: "completed", delegatedFrom: { threadId: "p1" } }), now), null);
+    assert.equal(deriveThreadPhase(makeThread({ status: "failed", settledOverride: "settled" }), now), null);
+    assert.equal(deriveThreadPhase(makeThread({ status: "completed", pendingBackgroundTasks: [{ taskId: "t1", kind: "command", needsUserAction: true }] }), now), "waiting_for_input");
   });
 
   it("enforces startup replay suppression and 2-minute terminal freshness", () => {
@@ -224,6 +239,74 @@ describe("ntfy module", () => {
     assert.equal(sent[0]!.click, "t3code://threads/env-home/same-id");
     assert.match(sent[1]!.message, /App \(raspberrypi\)/);
     assert.equal(sent[1]!.click, "t3code://threads/env-pi/same-id");
+    module.dispose();
+  });
+
+  it("seeds initial snapshot phases without alerting and notifies on the next completion transition", async () => {
+    const sent: Array<{ title: string }> = [];
+    const now = Date.parse("2026-12-20T12:00:00.000Z");
+    const module = new NtfyModule({
+      getConfig: () => ({
+        enabled: true,
+        serverUrl: "https://ntfy.example.com",
+        topic: "c3",
+        token: "",
+        deepLinkScheme: "t3code",
+      }),
+      getEnvironmentId: () => "env-1",
+      now: () => now,
+      observedSinceMs: now - 10_000,
+      holdMs: 0,
+      fetchFn: (async (_url, init) => {
+        sent.push(JSON.parse(String(init?.body)) as { title: string });
+        return new Response("{}", { status: 200 });
+      }) as typeof fetch,
+    });
+
+    const project = { id: "proj-1", title: "App", workspaceRoot: "/tmp" };
+    module.seedSnapshot(
+      [
+        makeThread({
+          id: "t-seed",
+          title: "Seeded",
+          status: "completed",
+          latestRunCompletedAt: "2026-12-20T11:59:50.000Z",
+        }),
+      ],
+      "home",
+    );
+    module.handleThreadUpdate(
+      makeThread({
+        id: "t-seed",
+        title: "Seeded",
+        status: "completed",
+        latestRunCompletedAt: "2026-12-20T11:59:50.000Z",
+      }),
+      project,
+      { serverId: "home", environmentId: "env-1" },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(sent.length, 0);
+
+    module.handleThreadUpdate(
+      makeThread({ id: "t-seed", title: "Seeded", status: "running", activityRunStatus: "running" }),
+      project,
+      { serverId: "home", environmentId: "env-1" },
+    );
+    module.handleThreadUpdate(
+      makeThread({
+        id: "t-seed",
+        title: "Seeded",
+        status: "completed",
+        activityRunStatus: null,
+        latestRunCompletedAt: "2026-12-20T12:00:00.000Z",
+      }),
+      project,
+      { serverId: "home", environmentId: "env-1" },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0]!.title, "Seeded");
     module.dispose();
   });
 });

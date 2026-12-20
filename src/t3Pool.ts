@@ -39,6 +39,9 @@ export class T3Pool {
   private readonly entries = new Map<string, PoolEntry>();
   private running = false;
   private readonly threadListeners = new Set<(event: PoolThreadUpdateEvent) => void>();
+  private readonly snapshotListeners = new Set<
+    (event: { serverId: string; threads: T3ThreadShell[] }) => void
+  >();
   private readonly serverVersionListeners = new Set<(event: PoolServerVersionEvent) => void>();
 
   constructor(options: { servers: readonly T3ServerEntry[]; statePath: string }) {
@@ -66,6 +69,12 @@ export class T3Pool {
         });
       }
     });
+    client.onSnapshot((threads) => {
+      const current = this.entries.get(entry.id)?.entry ?? entry;
+      for (const listener of this.snapshotListeners) {
+        listener({ serverId: current.id, threads });
+      }
+    });
     client.onServerVersion((version) => {
       const current = this.entries.get(entry.id)?.entry ?? entry;
       for (const listener of this.serverVersionListeners) {
@@ -82,6 +91,13 @@ export class T3Pool {
   onThreadUpdate(listener: (event: PoolThreadUpdateEvent) => void): () => void {
     this.threadListeners.add(listener);
     return () => this.threadListeners.delete(listener);
+  }
+
+  onSnapshot(
+    listener: (event: { serverId: string; threads: T3ThreadShell[] }) => void,
+  ): () => void {
+    this.snapshotListeners.add(listener);
+    return () => this.snapshotListeners.delete(listener);
   }
 
   onServerVersion(listener: (event: PoolServerVersionEvent) => void): () => void {

@@ -59,31 +59,84 @@ export function phaseChangeAlerts(input: {
   );
 }
 
+function backgroundWorkHoldsCompletion(
+  tasks: T3ThreadShell["pendingBackgroundTasks"],
+): boolean {
+  return (tasks ?? []).some(
+    (task) => task.awaited === true || task.kind === "subagent" || task.kind === "background_task",
+  );
+}
+
+function monitorHoldsWakeCompletion(thread: T3ThreadShell): boolean {
+  return (
+    thread.latestRunBackgroundWake === true &&
+    (thread.pendingBackgroundTasks ?? []).some(
+      (task) => task.kind === "monitor" && !(task.taskId ?? "").startsWith("pull-request-watch:"),
+    )
+  );
+}
+
 export function deriveThreadPhase(thread: T3ThreadShell, nowMs: number = Date.now()): ThreadPhase | null {
   if (thread.archivedAt != null || thread.deletedAt != null) return null;
   if (thread.snoozedUntil && Date.parse(thread.snoozedUntil) > nowMs) return null;
+  if (thread.lineage?.relationshipToParent != null) return null;
 
   const request = thread.pendingRuntimeRequest;
-  if (request) {
+  if (request && request.kind !== "auth_refresh") {
     return request.kind === "user_input" ? "waiting_for_input" : "waiting_for_approval";
   }
-  if (
-    thread.activeRunId != null ||
-    thread.status === "running" ||
-    (thread.pendingBackgroundTasks?.length ?? 0) > 0
-  ) {
-    return "running";
+  if ((thread.pendingBackgroundTasks ?? []).some((task) => task.needsUserAction === true)) {
+    return "waiting_for_input";
   }
-  if (thread.latestRunStopRequested || thread.latestRunQuiet || thread.latestRunBackgroundWake) {
-    return "idle";
+
+  const effectiveStatus = thread.activityRunStatus ?? thread.status ?? "idle";
+  switch (effectiveStatus) {
+    case "preparing":
+    case "starting":
+    case "running":
+    case "waiting":
+      return "running";
+    case "failed":
+    case "error":
+      if (thread.delegatedFrom != null || thread.settledOverride === "settled") return null;
+      return "failed";
+    case "completed":
+      if (backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks) || monitorHoldsWakeCompletion(thread)) {
+        return "running";
+      }
+      if (
+        thread.latestRunStopRequested ||
+        thread.latestRunQuiet ||
+        thread.delegatedFrom != null ||
+        thread.settledOverride === "settled"
+      ) {
+        return null;
+      }
+      return "completed";
+    case "queued":
+    case "interrupted":
+    case "cancelled":
+    case "rolled_back":
+      return null;
+    case "idle":
+    default:
+      if (thread.activeRunId != null) return "running";
+      if (thread.latestRunStopRequested || thread.latestRunQuiet || thread.latestRunBackgroundWake) {
+        return "idle";
+      }
+      if (thread.lastError != null && thread.lastError !== "") {
+        if (thread.delegatedFrom != null || thread.settledOverride === "settled") return null;
+        return "failed";
+      }
+      if (thread.latestRunCompletedAt != null) {
+        if (backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks) || monitorHoldsWakeCompletion(thread)) {
+          return "running";
+        }
+        if (thread.delegatedFrom != null || thread.settledOverride === "settled") return null;
+        return "completed";
+      }
+      return "idle";
   }
-  if (thread.status === "error" || (thread.lastError != null && thread.lastError !== "")) {
-    return "failed";
-  }
-  if (thread.latestRunCompletedAt != null) {
-    return "completed";
-  }
-  return "idle";
 }
 
 function phaseHeadline(phase: ThreadPhase): { headline: string; detail?: string; tags: string[] } {
@@ -185,6 +238,19 @@ export class NtfyModule {
     }
   }
 
+  seedSnapshot(threads: readonly T3ThreadShell[], serverId?: string): void {
+    const nowMs = this.now();
+    for (const thread of threads) {
+      const stateKey = serverId ? `${serverId}:${thread.id}` : thread.id;
+      const phase = deriveThreadPhase(thread, nowMs);
+      if (phase === null) {
+        this.lastPhase.delete(stateKey);
+      } else {
+        this.lastPhase.set(stateKey, phase);
+      }
+    }
+  }
+
   handleThreadUpdate(
     thread: T3ThreadShell,
     project: T3ProjectShell | undefined,
@@ -237,17 +303,27 @@ export class NtfyModule {
       deepLinkScheme: config.deepLinkScheme || "t3code",
     });
 
+    const serverLabel = context?.serverId ?? "default";
+    const sendAndLog = () => {
+      void publishNtfy(this.getConfig(), message, this.fetchFn).then((result) => {
+        const outcome = result.ok ? "ok" : `fail(${result.error ?? result.status ?? "unknown"})`;
+        process.stderr.write(
+          `[companion3] ntfy ${outcome} phase=${phase} server=${serverLabel} title=${JSON.stringify(message.title)}\n`,
+        );
+      });
+    };
+
     if (phase === "completed" && this.holdMs > 0) {
       this.cancelPending(stateKey);
       const timer = setTimeout(() => {
         this.pendingCompletions.delete(stateKey);
-        void publishNtfy(this.getConfig(), message, this.fetchFn);
+        sendAndLog();
       }, this.holdMs);
       this.pendingCompletions.set(stateKey, timer);
       return;
     }
 
-    void publishNtfy(config, message, this.fetchFn);
+    sendAndLog();
   }
 
   sendTest(): Promise<NtfySendResult> {

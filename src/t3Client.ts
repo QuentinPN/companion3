@@ -75,8 +75,11 @@ export function applyShellStreamItem(
   const updates: ThreadUpdateEvent[] = [];
   switch (item.kind) {
     case "snapshot": {
-      projects.clear();
-      threads.clear();
+      const isEnrichment = Array.isArray(item.resolvedRepositoryIdentityRoots);
+      if (!isEnrichment) {
+        projects.clear();
+        threads.clear();
+      }
       for (const project of item.snapshot?.projects ?? []) {
         projects.set(project.id, project);
       }
@@ -155,6 +158,7 @@ export class T3Client {
   readonly threads = new Map<string, T3ThreadShell>();
 
   private readonly threadListeners = new Set<(event: ThreadUpdateEvent) => void>();
+  private readonly snapshotListeners = new Set<(threads: T3ThreadShell[]) => void>();
   private readonly connectedListeners = new Set<() => void>();
   private readonly serverVersionListeners = new Set<(version: string) => void>();
 
@@ -171,6 +175,11 @@ export class T3Client {
   onThreadUpdate(listener: (event: ThreadUpdateEvent) => void): () => void {
     this.threadListeners.add(listener);
     return () => this.threadListeners.delete(listener);
+  }
+
+  onSnapshot(listener: (threads: T3ThreadShell[]) => void): () => void {
+    this.snapshotListeners.add(listener);
+    return () => this.snapshotListeners.delete(listener);
   }
 
   onConnected(listener: () => void): () => void {
@@ -332,11 +341,12 @@ export class T3Client {
     this.subscribe("orchestration.subscribeShell", {}, {
       onChunk: (values) => {
         for (const value of values) {
-          const updates = applyShellStreamItem(
-            this.projects,
-            this.threads,
-            value as T3ShellStreamItem,
-          );
+          const item = value as T3ShellStreamItem;
+          const updates = applyShellStreamItem(this.projects, this.threads, item);
+          if (item.kind === "snapshot" && !Array.isArray(item.resolvedRepositoryIdentityRoots)) {
+            const snapshotThreads = Array.from(this.threads.values());
+            for (const listener of this.snapshotListeners) listener(snapshotThreads);
+          }
           for (const update of updates) {
             for (const listener of this.threadListeners) listener(update);
           }

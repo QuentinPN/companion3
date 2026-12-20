@@ -51,6 +51,14 @@ export interface T3PendingRuntimeRequest {
   userOnly?: boolean;
 }
 
+export interface T3PendingBackgroundTask {
+  id?: string;
+  taskId?: string;
+  kind?: string;
+  awaited?: boolean;
+  needsUserAction?: boolean;
+}
+
 export interface T3ThreadShell {
   id: string;
   projectId: string;
@@ -67,6 +75,13 @@ export interface T3ThreadShell {
   worktreePath?: string | null;
   branch?: string | null;
   status?: string;
+  activityRunStatus?: string | null;
+  lineage?: {
+    relationshipToParent?: string | null;
+    sideChat?: boolean;
+  } | null;
+  delegatedFrom?: unknown | null;
+  settledOverride?: "settled" | "active" | null;
   activeRunId?: string | null;
   latestRunId?: string | null;
   latestRunCompletedAt?: string | null;
@@ -75,7 +90,7 @@ export interface T3ThreadShell {
   latestRunBackgroundWake?: boolean;
   lastError?: string | null;
   pendingRuntimeRequest?: T3PendingRuntimeRequest | null;
-  pendingBackgroundTasks?: unknown[];
+  pendingBackgroundTasks?: T3PendingBackgroundTask[];
   archivedAt?: string | null;
   deletedAt?: string | null;
   snoozedUntil?: string | null;
@@ -87,6 +102,7 @@ export interface T3ShellStreamItem {
   kind: string;
   sequence?: number;
   location?: "active" | "archive";
+  resolvedRepositoryIdentityRoots?: string[];
   snapshot?: {
     projects?: T3ProjectShell[];
     threads?: T3ThreadShell[];

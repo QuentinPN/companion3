@@ -36,6 +36,19 @@ describe("t3Client protocol helpers", () => {
     assert.equal(projects.size, 1);
     assert.equal(threads.get("t1")?.title, "Initial");
 
+    applyShellStreamItem(projects, threads, {
+      kind: "snapshot",
+      resolvedRepositoryIdentityRoots: ["/demo"],
+      snapshot: {
+        projects: [{ id: "p1", title: "Demo Enriched", workspaceRoot: "/demo" }],
+        threads: [],
+      },
+    });
+    assert.equal(projects.size, 1);
+    assert.equal(projects.get("p1")?.title, "Demo Enriched");
+    assert.equal(threads.size, 1);
+    assert.equal(threads.get("t1")?.title, "Initial");
+
     const patched = applyShellStreamItem(projects, threads, {
       kind: "thread.patched",
       location: "active",

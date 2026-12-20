@@ -93,6 +93,10 @@ function runDaemon(): void {
     void ntfy.notifyServerVersion(version, db, { id: serverId, label: serverLabel });
   });
 
+  t3Pool.onSnapshot(({ serverId, threads }) => {
+    ntfy.seedSnapshot(threads, serverId);
+  });
+
   t3Pool.onThreadUpdate(({ previous, next, project, serverId, serverLabel, environmentId }) => {
     const multiServer = config.servers.filter((server) => server.enabled).length > 1;
     ntfy.handleThreadUpdate(next, project, {
