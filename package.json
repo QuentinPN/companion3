@@ -1,0 +1,15 @@
+{
+  "name": "companion3",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "daemon": "node src/cli.ts daemon",
+    "mcp": "node src/cli.ts mcp",
+    "init": "node src/cli.ts init",
+    "test": "node --test test/*.test.ts"
+  }
+}
