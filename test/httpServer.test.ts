@@ -90,6 +90,26 @@ describe("httpServer auth and multi-server config", () => {
 
       const unauthConfig = await fetch(`${baseUrl}/api/config`);
       assert.equal(unauthConfig.status, 401);
+      assert.equal(unauthConfig.headers.get("access-control-allow-origin"), "*");
+
+      const originlessPreflight = await fetch(`${baseUrl}/api/config`, { method: "OPTIONS" });
+      assert.equal(originlessPreflight.status, 204);
+      assert.equal(await originlessPreflight.text(), "");
+      assert.equal(originlessPreflight.headers.get("access-control-allow-origin"), "*");
+      assert.match(
+        originlessPreflight.headers.get("access-control-allow-headers") ?? "",
+        /authorization/i,
+      );
+      assert.equal(
+        originlessPreflight.headers.get("access-control-allow-private-network"),
+        "true",
+      );
+
+      const evilRes = await fetch(`${baseUrl}/health`, {
+        headers: { origin: "https://evil.example" },
+      });
+      assert.equal(evilRes.status, 403);
+      assert.equal(evilRes.headers.get("access-control-allow-origin"), null);
 
       const preflight = await fetch(`${baseUrl}/api/config`, {
         method: "OPTIONS",
@@ -99,6 +119,7 @@ describe("httpServer auth and multi-server config", () => {
         },
       });
       assert.equal(preflight.status, 204);
+      assert.equal(await preflight.text(), "");
       assert.match(preflight.headers.get("access-control-allow-headers") ?? "", /authorization/i);
       assert.equal(preflight.headers.get("access-control-allow-private-network"), "true");
 

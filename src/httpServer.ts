@@ -34,23 +34,36 @@ export function isAuthorizedRequest(authHeader: string | undefined, apiToken: st
   return crypto.timingSafeEqual(expectedDigest, providedDigest);
 }
 
+function buildCorsHeaders(origin: string | undefined): Record<string, string> {
+  return {
+    "access-control-allow-origin": origin ?? "*",
+    "access-control-allow-methods": "GET,POST,PATCH,DELETE,OPTIONS",
+    "access-control-allow-headers": "content-type, authorization",
+    "access-control-allow-private-network": "true",
+    vary: "Origin",
+  };
+}
+
+function sendNoContent(res: http.ServerResponse, origin: string | undefined): void {
+  res.writeHead(204, {
+    "cache-control": "no-store",
+    ...buildCorsHeaders(origin),
+  });
+  res.end();
+}
+
 function sendJson(
   res: http.ServerResponse,
   status: number,
   body: unknown,
   origin?: string,
+  includeCors: boolean = true,
 ): void {
   const headers: Record<string, string> = {
     "content-type": "application/json; charset=utf-8",
     "cache-control": "no-store",
+    ...(includeCors ? buildCorsHeaders(origin) : {}),
   };
-  if (origin && isAllowedOrigin(origin)) {
-    headers["access-control-allow-origin"] = origin;
-    headers["access-control-allow-methods"] = "GET,POST,PATCH,DELETE,OPTIONS";
-    headers["access-control-allow-headers"] = "content-type, authorization";
-    headers["access-control-allow-private-network"] = "true";
-    headers.vary = "Origin";
-  }
   res.writeHead(status, headers);
   res.end(JSON.stringify(body));
 }
@@ -90,11 +103,11 @@ export function createCompanionHttpServer(deps: CompanionHttpDeps): http.Server 
       process.stderr.write(
         `[companion3] 403 rejected origin ${req.method ?? "GET"} ${pathname} origin=${origin ?? ""}\n`,
       );
-      sendJson(res, 403, { error: "Origin not allowed" });
+      sendJson(res, 403, { error: "Origin not allowed" }, undefined, false);
       return;
     }
     if (req.method === "OPTIONS") {
-      sendJson(res, 204, {}, origin);
+      sendNoContent(res, origin);
       return;
     }
 
