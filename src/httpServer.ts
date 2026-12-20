@@ -19,7 +19,8 @@ const ALLOWED_EXACT_ORIGINS = new Set(["t3code://app", "t3code-dev://app"]);
 export function isAllowedOrigin(origin: string | undefined): boolean {
   if (!origin) return true;
   if (ALLOWED_EXACT_ORIGINS.has(origin)) return true;
-  return /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(origin);
+  if (/^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(origin)) return true;
+  return /^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.ts\.net(?::\d+)?$/i.test(origin);
 }
 
 export function isAuthorizedRequest(authHeader: string | undefined, apiToken: string): boolean {
@@ -47,6 +48,7 @@ function sendJson(
     headers["access-control-allow-origin"] = origin;
     headers["access-control-allow-methods"] = "GET,POST,PATCH,DELETE,OPTIONS";
     headers["access-control-allow-headers"] = "content-type, authorization";
+    headers["access-control-allow-private-network"] = "true";
     headers.vary = "Origin";
   }
   res.writeHead(status, headers);
@@ -82,7 +84,12 @@ export interface CompanionHttpDeps {
 export function createCompanionHttpServer(deps: CompanionHttpDeps): http.Server {
   return http.createServer(async (req, res) => {
     const origin = req.headers.origin;
+    const url = new URL(req.url ?? "/", `http://127.0.0.1:${deps.getConfig().httpPort}`);
+    const pathname = url.pathname;
     if (!isAllowedOrigin(origin)) {
+      process.stderr.write(
+        `[companion3] 403 rejected origin ${req.method ?? "GET"} ${pathname} origin=${origin ?? ""}\n`,
+      );
       sendJson(res, 403, { error: "Origin not allowed" });
       return;
     }
@@ -91,8 +98,6 @@ export function createCompanionHttpServer(deps: CompanionHttpDeps): http.Server 
       return;
     }
 
-    const url = new URL(req.url ?? "/", `http://127.0.0.1:${deps.getConfig().httpPort}`);
-    const pathname = url.pathname;
     const apiToken = deps.getConfig().apiToken;
     const authorized = isAuthorizedRequest(req.headers.authorization, apiToken);
 
@@ -112,6 +117,9 @@ export function createCompanionHttpServer(deps: CompanionHttpDeps): http.Server 
       }
 
       if (pathname.startsWith("/api/") && !authorized) {
+        process.stderr.write(
+          `[companion3] 401 unauthorized ${req.method ?? "GET"} ${pathname} origin=${origin ?? ""}\n`,
+        );
         sendJson(res, 401, { error: "Unauthorized" }, origin);
         return;
       }

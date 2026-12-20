@@ -93,10 +93,27 @@ describe("httpServer auth and multi-server config", () => {
 
       const preflight = await fetch(`${baseUrl}/api/config`, {
         method: "OPTIONS",
-        headers: { origin: "t3code://app" },
+        headers: {
+          origin: "t3code://app",
+          "access-control-request-private-network": "true",
+        },
       });
       assert.equal(preflight.status, 204);
       assert.match(preflight.headers.get("access-control-allow-headers") ?? "", /authorization/i);
+      assert.equal(preflight.headers.get("access-control-allow-private-network"), "true");
+
+      const tsPreflight = await fetch(`${baseUrl}/api/config`, {
+        method: "OPTIONS",
+        headers: {
+          origin: "https://ushy-pc.hamster-danio.ts.net",
+        },
+      });
+      assert.equal(tsPreflight.status, 204);
+      assert.equal(
+        tsPreflight.headers.get("access-control-allow-origin"),
+        "https://ushy-pc.hamster-danio.ts.net",
+      );
+      assert.equal(tsPreflight.headers.get("access-control-allow-private-network"), "true");
 
       const authHeaders = {
         authorization: "Bearer test-api-token-123",
