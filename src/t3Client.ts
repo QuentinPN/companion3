@@ -1,9 +1,11 @@
 import * as fs from "node:fs";
 
 import type {
+  T3DelegatedTaskRequest,
   T3ProjectShell,
   T3ServerConfig,
   T3ShellStreamItem,
+  T3ThreadLaunchInput,
   T3ThreadProjection,
   T3ThreadShell,
 } from "./types.ts";
@@ -461,11 +463,11 @@ export class T3Client {
     return this.request<T3ThreadProjection>("orchestration.getThreadProjection", { threadId });
   }
 
-  dispatchCommand(command: unknown): Promise<unknown> {
+  dispatchCommand(command: T3DelegatedTaskRequest): Promise<unknown> {
     return this.request("orchestration.dispatchCommand", command);
   }
 
-  launchThread(input: unknown): Promise<unknown> {
+  launchThread(input: T3ThreadLaunchInput): Promise<unknown> {
     return this.request("orchestration.launchThread", input);
   }
 }

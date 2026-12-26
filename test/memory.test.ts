@@ -81,7 +81,7 @@ describe("memory module", () => {
     }
   });
 
-  it("auto-capture verifies verbatim user quotes and skips daemon threads", async () => {
+  it("auto-capture verifies verbatim user quotes and skips daemon and subagent threads", async () => {
     const db = openCompanionDb(":memory:");
     try {
       const memory = new MemoryService(db);
@@ -94,7 +94,13 @@ describe("memory module", () => {
           captureCommand: "fake-cmd",
           maxBriefBytes: 6000,
         }),
-        getProjection: async () => ({
+        getProjection: async (threadId) => ({
+          thread: {
+            id: threadId,
+            projectId: "p1",
+            title: "Thread",
+            lineage: { relationshipToParent: threadId === "t-subagent" ? "subagent" : null },
+          },
           messages: [
             { id: "m1", role: "user", text: "Always use French for UI replies." },
             { id: "m2", role: "assistant", text: "Understood." },
@@ -115,6 +121,9 @@ describe("memory module", () => {
       memory.recordDaemonThread("t-daemon");
       const skipped = await worker.captureRun({ runId: "run-2", threadId: "t-daemon", projectId: "p1" });
       assert.equal(skipped.length, 0);
+
+      const subagent = await worker.captureRun({ runId: "run-3", threadId: "t-subagent", projectId: "p1" });
+      assert.equal(subagent.length, 0);
     } finally {
       db.close();
     }

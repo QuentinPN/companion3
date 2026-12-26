@@ -1,8 +1,10 @@
 import type { T3ServerEntry } from "./config.ts";
 import { T3Client, type T3ClientStatus, type ThreadUpdateEvent } from "./t3Client.ts";
 import type {
+  T3DelegatedTaskRequest,
   T3ProjectShell,
   T3Provider,
+  T3ThreadLaunchInput,
   T3ThreadProjection,
   T3ThreadShell,
 } from "./types.ts";
@@ -280,21 +282,13 @@ export class T3Pool {
     return client.getThreadProjection(threadId);
   }
 
-  dispatchCommand(command: unknown, serverId?: string): Promise<unknown> {
-    const targetServerId =
-      serverId ??
-      (typeof command === "object" && command !== null && "threadId" in command && typeof (command as { threadId?: unknown }).threadId === "string"
-        ? this.findThread((command as { threadId: string }).threadId)?.serverId
-        : undefined);
+  dispatchCommand(command: T3DelegatedTaskRequest, serverId?: string): Promise<unknown> {
+    const targetServerId = serverId ?? this.findThread(command.parentThreadId)?.serverId;
     return this.resolveClient(targetServerId).dispatchCommand(command);
   }
 
-  launchThread(input: unknown, serverId?: string): Promise<unknown> {
-    const targetServerId =
-      serverId ??
-      (typeof input === "object" && input !== null && "projectId" in input && typeof (input as { projectId?: unknown }).projectId === "string"
-        ? this.findProject((input as { projectId: string }).projectId)?.serverId
-        : undefined);
+  launchThread(input: T3ThreadLaunchInput, serverId?: string): Promise<unknown> {
+    const targetServerId = serverId ?? this.findProject(input.projectId)?.serverId;
     return this.resolveClient(targetServerId).launchThread(input);
   }
 }

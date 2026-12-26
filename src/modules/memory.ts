@@ -565,6 +565,8 @@ export class MemoryCaptureWorker {
     if (this.memory.isDaemonRun(input.threadId, input.runId)) return [];
 
     const projection = await this.getProjection(input.threadId);
+    // T3 Code marks a delegated prompt as written by the user when it arrives over WebSocket.
+    if (projection.thread?.lineage?.relationshipToParent === "subagent") return [];
     const messages = projection.messages ?? [];
     const userMessages = messages
       .filter((msg) => msg.role === "user" && !msg.workflowScript && msg.createdBy !== "agent")

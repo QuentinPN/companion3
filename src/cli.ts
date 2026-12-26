@@ -19,6 +19,7 @@ import { MemoryCaptureWorker, MemoryService } from "./modules/memory.ts";
 import { NtfyModule } from "./modules/ntfy.ts";
 import { RoutingService } from "./modules/routing.ts";
 import { T3Pool } from "./t3Pool.ts";
+import { buildThreadLaunch } from "./threadLaunch.ts";
 
 function runDaemon(): void {
   const configPath = resolveConfigPath();
@@ -59,11 +60,22 @@ function runDaemon(): void {
     getProjection: (threadId) => t3Pool.getThreadProjection(threadId),
     launchEditBranch: async ({ projectId, targetFile, title, body, rationale }) => {
       if (!projectId) return null;
-      const response = (await t3Pool.launchThread({
-        projectId,
-        prompt: `Apply this proposed update to ${targetFile}:\n\n# ${title}\n${body}\n\nRationale: ${rationale}`,
-        worktree: true,
-      })) as { threadId?: string } | null;
+      const pick = routing.preview({ pool: "build" });
+      const modelSelection =
+        t3Pool.findProject(projectId)?.project.defaultModelSelection ??
+        (pick ? { instanceId: pick.providerInstanceId, model: pick.model } : null);
+      if (!modelSelection) {
+        throw new Error('The project has no default model and the "build" pool has no eligible one');
+      }
+      const response = (await t3Pool.launchThread(
+        buildThreadLaunch({
+          projectId,
+          title,
+          prompt: `Apply this proposed update to ${targetFile}:\n\n# ${title}\n${body}\n\nRationale: ${rationale}`,
+          modelSelection,
+          worktree: true,
+        }),
+      )) as { threadId?: string } | null;
       if (response?.threadId) memory.recordDaemonThread(response.threadId);
       return response?.threadId ?? null;
     },
@@ -74,14 +86,7 @@ function runDaemon(): void {
     getConfig: () => config.routing,
     getProviders: () => t3Pool.getProviders(),
     getProjection: (threadId) => t3Pool.getThreadProjection(threadId),
-    dispatchCommand: async (command) => {
-      const response = await t3Pool.dispatchCommand(command);
-      if (typeof command === "object" && command !== null && "threadId" in command) {
-        const tid = (command as { threadId?: unknown }).threadId;
-        if (typeof tid === "string") memory.recordDaemonThread(tid);
-      }
-      return response;
-    },
+    dispatchCommand: (command) => t3Pool.dispatchCommand(command),
     launchThread: async (input) => {
       const response = (await t3Pool.launchThread(input)) as { threadId?: string } | null;
       if (response?.threadId) memory.recordDaemonThread(response.threadId);

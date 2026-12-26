@@ -40,7 +40,40 @@ export interface T3ProjectShell {
   id: string;
   title: string;
   workspaceRoot: string;
-  defaultModelSelection?: unknown;
+  defaultModelSelection?: T3ModelSelection | null;
+}
+
+export interface T3ModelSelection {
+  instanceId: string;
+  model: string;
+  options?: unknown;
+}
+
+/** Payload of `orchestration.launchThread` (`OrchestrationV2ThreadLaunchInput` in T3 Code). */
+export interface T3ThreadLaunchInput {
+  commandId: string;
+  projectId: string;
+  title: string;
+  modelSelection: T3ModelSelection;
+  runtimeMode: string;
+  interactionMode: string;
+  workspaceStrategy: { type: "root" } | { type: "worktree"; baseRef: string };
+  initialMessage: { text: string; attachments: [] };
+}
+
+/** The `delegated_task.request` member of `OrchestrationV2Command` in T3 Code. */
+export interface T3DelegatedTaskRequest {
+  type: "delegated_task.request";
+  createdBy: "user" | "agent" | "system";
+  creationSource: "web" | "mobile" | "mcp" | "provider" | "server";
+  commandId: string;
+  parentThreadId: string;
+  parentRunId: string;
+  parentNodeId: string;
+  task: string;
+  modelSelection: T3ModelSelection;
+  runtimeMode: string;
+  interactionMode: string;
 }
 
 export interface T3PendingRuntimeRequest {
@@ -64,12 +97,7 @@ export interface T3ThreadShell {
   projectId: string;
   title: string;
   providerInstanceId?: string;
-  modelSelection?: {
-    providerInstanceId?: string;
-    provider?: string;
-    model?: string;
-    options?: Record<string, unknown>;
-  };
+  modelSelection?: T3ModelSelection;
   runtimeMode?: string;
   interactionMode?: string;
   worktreePath?: string | null;
@@ -134,15 +162,13 @@ export interface T3ThreadProjectionMessage {
 }
 
 export interface T3ThreadProjection {
-  thread?: T3ThreadShell & {
-    activeRunId?: string | null;
-    latestRunId?: string | null;
-  };
+  /** Unlike the shell, the projected thread has no `activeRunId`: read `runs` instead. */
+  thread?: Omit<T3ThreadShell, "activeRunId" | "latestRunId">;
   messages?: T3ThreadProjectionMessage[];
   runs?: Array<{
     id: string;
     status?: string;
-    nodeId?: string | null;
+    rootNodeId?: string | null;
     userMessageId?: string | null;
     completedAt?: string | null;
   }>;

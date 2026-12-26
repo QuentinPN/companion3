@@ -1,8 +1,15 @@
-import * as crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 
 import type { PoolEntry, PoolId, RoutingConfig } from "../config.ts";
-import type { T3Provider, T3ThreadProjection } from "../types.ts";
+import { buildThreadLaunch, newCommandId } from "../threadLaunch.ts";
+import type {
+  T3DelegatedTaskRequest,
+  T3Provider,
+  T3ThreadLaunchInput,
+  T3ThreadProjection,
+} from "../types.ts";
+
+const ACTIVE_RUN_STATUSES = new Set(["preparing", "starting", "running", "waiting"]);
 
 export interface RoutePickResult {
   providerInstanceId: string;
@@ -190,16 +197,16 @@ export class RoutingService {
   private readonly getConfig: () => RoutingConfig;
   private readonly getProviders: () => T3Provider[];
   private readonly getProjection: (threadId: string) => Promise<T3ThreadProjection>;
-  private readonly dispatchCommand: (command: unknown) => Promise<unknown>;
-  private readonly launchThread: (input: unknown) => Promise<unknown>;
+  private readonly dispatchCommand: (command: T3DelegatedTaskRequest) => Promise<unknown>;
+  private readonly launchThread: (input: T3ThreadLaunchInput) => Promise<unknown>;
 
   constructor(options: {
     db: DatabaseSync;
     getConfig: () => RoutingConfig;
     getProviders: () => T3Provider[];
     getProjection: (threadId: string) => Promise<T3ThreadProjection>;
-    dispatchCommand: (command: unknown) => Promise<unknown>;
-    launchThread: (input: unknown) => Promise<unknown>;
+    dispatchCommand: (command: T3DelegatedTaskRequest) => Promise<unknown>;
+    launchThread: (input: T3ThreadLaunchInput) => Promise<unknown>;
   }) {
     this.db = options.db;
     this.getConfig = options.getConfig;
@@ -286,24 +293,22 @@ export class RoutingService {
       throw new Error(`No eligible model found in pool "${input.pool}"`);
     }
 
-    let runtimeMode = "approval-required";
-    let interactionMode = "default";
+    let runtimeMode: string | undefined;
+    let interactionMode: string | undefined;
     let parentRunId: string | null = null;
     let parentNodeId: string | null = null;
 
     if (input.parentThreadId) {
       const projection = await this.getProjection(input.parentThreadId);
-      runtimeMode = projection.thread?.runtimeMode ?? runtimeMode;
-      interactionMode = projection.thread?.interactionMode ?? interactionMode;
-      parentRunId = projection.thread?.activeRunId ?? null;
-      if (parentRunId) {
-        parentNodeId =
-          projection.runs?.find((run) => run.id === parentRunId)?.nodeId ?? null;
-      }
+      runtimeMode = projection.thread?.runtimeMode;
+      interactionMode = projection.thread?.interactionMode;
+      const activeRun = projection.runs?.findLast((run) => ACTIVE_RUN_STATUSES.has(run.status ?? ""));
+      parentRunId = activeRun?.id ?? null;
+      parentNodeId = activeRun?.rootNodeId ?? null;
     }
 
     const modelSelection = {
-      providerInstanceId: pick.providerInstanceId,
+      instanceId: pick.providerInstanceId,
       model: pick.model,
     };
 
@@ -314,23 +319,27 @@ export class RoutingService {
         mode = "delegated";
         response = await this.dispatchCommand({
           type: "delegated_task.request",
-          commandId: `cmd_${crypto.randomUUID()}`,
-          threadId: input.parentThreadId,
+          createdBy: "agent",
+          creationSource: "mcp",
+          commandId: newCommandId(),
+          parentThreadId: input.parentThreadId,
           parentRunId,
           parentNodeId,
           task: input.task,
           modelSelection,
-          runtimeMode,
-          interactionMode,
+          runtimeMode: runtimeMode ?? "approval-required",
+          interactionMode: interactionMode ?? "default",
         });
       } else {
-        response = await this.launchThread({
-          projectId: input.projectId,
-          prompt: input.task,
-          modelSelection,
-          runtimeMode,
-          interactionMode,
-        });
+        response = await this.launchThread(
+          buildThreadLaunch({
+            projectId: input.projectId,
+            prompt: input.task,
+            modelSelection,
+            runtimeMode,
+            interactionMode,
+          }),
+        );
       }
 
       this.db
